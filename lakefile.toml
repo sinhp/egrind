@@ -1,0 +1,6 @@
+name = "egrind"
+version = "0.1.0"
+defaultTargets = ["Egrind"]
+
+[[lean_lib]]
+name = "Egrind"
