@@ -15,7 +15,35 @@ Results on Mathlib `v4.37.1`, in [`MathlibTest/`](MathlibTest/), each checked wi
 | `cat_disch`, Aesop backend | `propext` |
 | `cat_disch`, `egrind` backend | **none** |
 
+Lean has one global `Classical.choice`. Excluded middle, unique choice and countable choice all go through it, so `#print axioms` is the only way to tell constructive work from classical work. When `cat_disch` ran Aesop, basic category theory stayed close to constructive. Now that it runs `grind`, all of it is classical, and that has a cost:
+
+- **The axiom list says nothing.** Every definition built on functor composition reports `Classical.choice`.
+- **Linters can't help.** The choice is in Mathlib's own category library, which you have to import.
+- **The workarounds are bad.** You can turn `grind` off in `Category.Basic`, but that still leaves `propext`. Otherwise you leave Mathlib, or Lean.
+
+You should not have to leave Mathlib to find out whether composing two functors is constructive.
+
+`grind` brings in choice because it is classical by design. It proves every goal by contradiction (`Classical.byContradiction`), even `a = a`. It splits cases with excluded middle, and it uses `propext` to rewrite propositions to `True`/`False`. (Cantor's diagonal argument, by contrast, depends on no axioms: it proves a negation, which is constructive, rather than arguing by contradiction.)
+
+## Installation
+
+`egrind` is a standalone Lake package; it is not part of Mathlib. Add it to your project's `lakefile.toml`:
+
+```toml
+[[require]]
+name = "egrind"
+git = "https://github.com/sinhp/egrind"
+rev = "main"
+```
+
+Then run `lake update egrind`. Your project must use the same Lean version as `egrind`, which is `v4.37.1` (see [`lean-toolchain`](lean-toolchain)).
+
+- `import EGrind` gives the `egrind` tactic. It does not need Mathlib.
+- `import EGrind.Mathlib` also connects `egrind` to Mathlib's category theory. For that, your project must also depend on Mathlib, at a version built for the same Lean (tested with Mathlib `v4.37.1`).
+
 ## Usage
+
+In a project that depends on both `egrind` and Mathlib:
 
 ```lean
 import EGrind.Mathlib
@@ -34,19 +62,15 @@ def comp (F : C ⥤ D) (G : D ⥤ E) : C ⥤ E where
 
 - `egrind [h₁, …]` proves `lhs = rhs` from local equations, the listed rules (which may be quantified) and every lemma tagged `@[egrind]`.
 - [`EGrind.Mathlib`](EGrind/Mathlib.lean) tags `id_comp`, `comp_id`, `map_id`, `map_comp` (both directions) and `Iso.hom_inv_id`/`inv_hom_id`.
+- **Fallback.** If `egrind` cannot prove a goal, `cat_disch` falls back to Mathlib's own discharger (`grind` or Aesop), so every goal Mathlib proves is still proved. Set `egrind.category.logFallback true` to log each goal that falls back. That log lists exactly the proof obligations that still use classical reasoning:
+
+  ```text
+  egrind could not prove this goal; cat_disch falls back to grind:
+    (i.hom ≫ j.hom) ≫ j.inv ≫ i.inv = 𝟙 X
+  ```
+
+  See [`Fallback.lean`](MathlibTest/MathlibCheck/Fallback.lean).
 - [`Tests/AxiomCheck.lean`](Tests/AxiomCheck.lean) uses the same setup without Mathlib. More examples are in [`Showcase.lean`](MathlibTest/MathlibCheck/Showcase.lean).
-
-## Why it matters
-
-Lean has one global `Classical.choice`. Excluded middle, unique choice and countable choice all go through it, so `#print axioms` is the only way to tell constructive work from classical work. When `cat_disch` ran Aesop, basic category theory stayed close to constructive. Now that it runs `grind`, all of it is classical, and that has a cost:
-
-- **The axiom list says nothing.** Every definition built on functor composition reports `Classical.choice`.
-- **Linters can't help.** The choice is in Mathlib's own category library, which you have to import.
-- **The workarounds are bad.** You can turn `grind` off in `Category.Basic`, but that still leaves `propext`. Otherwise you leave Mathlib, or Lean.
-
-You should not have to leave Mathlib to find out whether composing two functors is constructive.
-
-`grind` brings in choice because it is classical by design. It proves every goal by contradiction (`Classical.byContradiction`), even `a = a`. It splits cases with excluded middle, and it uses `propext` to rewrite propositions to `True`/`False`. (Cantor's diagonal argument, by contrast, depends on no axioms: it proves a negation, which is constructive, rather than arguing by contradiction.)
 
 ## How it works
 
@@ -66,7 +90,7 @@ No proof by contradiction, no case splits, no `propext`, `funext` or `Quot.sound
 - It proves equality goals only. It has no arithmetic and no `HEq` or `eqToHom` reasoning.
 - Rules are used left to right only, and conditional rules are not supported.
 - It keeps new proofs free of axioms. It does not remove axioms that existing Mathlib definitions already depend on.
-- If `egrind` fails, Lean quietly falls back to Mathlib's own `cat_disch` (Aesop or `grind`). Check the result with `#print axioms`.
+- A goal that falls back to Mathlib's discharger gets that discharger's axioms. Use `egrind.category.logFallback` or `#print axioms` to find such goals.
 - Lean reuses an earlier auxiliary proof of the same statement in the same file, so axioms can leak between definitions. That is why each approach in `MathlibTest/` has its own module.
 
 ## Building
@@ -82,4 +106,3 @@ cd MathlibTest && lake exe cache get && lake build  # Mathlib comparison
 
 - `←` and conditional rules
 - `HEq` support
-- An explicit fallback chain in `cat_disch`: `egrind`, then Aesop

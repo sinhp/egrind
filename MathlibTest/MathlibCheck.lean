@@ -8,3 +8,4 @@ import MathlibCheck.Aesop
 import MathlibCheck.Grind
 import MathlibCheck.EGrind
 import MathlibCheck.Showcase
+import MathlibCheck.Fallback
