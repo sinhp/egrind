@@ -5,6 +5,7 @@ Authors: Sina Hazratpour
 -/
 import Mathlib.CategoryTheory.Functor.Basic
 import Mathlib.CategoryTheory.Iso
+import Mathlib.CategoryTheory.NatTrans
 import EGrind
 
 /-!
@@ -63,15 +64,9 @@ elab_rules : tactic
           {indentExpr (← instantiateMVars (← goal.getType))}"
       categoryTheoryDischarger
 
-namespace EGrind
+attribute [egrind] Category.id_comp Category.comp_id Category.assoc Functor.map_id
+  Functor.map_comp Iso.hom_inv_id Iso.inv_hom_id NatTrans.naturality
 
-/-- `Functor.map_comp` read right to left. `egrind` uses rules only left to right, so
-this direction is needed to fold `F.map f ≫ F.map g` back into `F.map (f ≫ g)`. -/
-theorem map_comp_rev {C : Type*} [Category C] {D : Type*} [Category D] (F : C ⥤ D)
-    {X Y Z : C} (f : X ⟶ Y) (g : Y ⟶ Z) : F.map f ≫ F.map g = F.map (f ≫ g) :=
-  (F.map_comp f g).symm
-
-end EGrind
-
-attribute [egrind] Category.id_comp Category.comp_id Functor.map_id Functor.map_comp
-  EGrind.map_comp_rev Iso.hom_inv_id Iso.inv_hom_id
+-- Right to left too, so that `egrind` re-associates both ways and folds
+-- `F.map f ≫ F.map g` back into `F.map (f ≫ g)`.
+attribute [egrind ←] Category.assoc Functor.map_comp

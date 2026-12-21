@@ -9,8 +9,12 @@ open Lean
 
 namespace EGrind
 
-/-- Global lemmas tagged `@[egrind]`; `egrind` uses them as rewrite rules. -/
-initialize egrindExt : SimpleScopedEnvExtension Name (Array Name) ←
+/-- `@[egrind]` tags an equation `lhs = rhs` as a rewrite rule for `egrind`, used left to
+right; `@[egrind ←]` uses it right to left. Tag both directions to use it both ways. -/
+syntax (name := egrind) "egrind" ("← ")? : attr
+
+/-- Global lemmas tagged `@[egrind]`, with `true` for `@[egrind ←]`. -/
+initialize egrindExt : SimpleScopedEnvExtension (Name × Bool) (Array (Name × Bool)) ←
   registerSimpleScopedEnvExtension {
     addEntry := fun s n => if s.contains n then s else s.push n
     initial := #[]
@@ -19,7 +23,7 @@ initialize egrindExt : SimpleScopedEnvExtension Name (Array Name) ←
 initialize registerBuiltinAttribute {
   name := `egrind
   descr := "equational lemma used by the `egrind` tactic"
-  add := fun decl _ kind => egrindExt.add decl kind
+  add := fun decl stx kind => egrindExt.add (decl, !stx[1].isNone) kind
 }
 
 end EGrind

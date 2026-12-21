@@ -5,4 +5,5 @@ Authors: Sina Hazratpour
 -/
 import EGrind.Attr
 import EGrind.Basic
+import EGrind.CGrind
 import EGrind.CatDisch

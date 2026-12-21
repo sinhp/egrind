@@ -5,6 +5,7 @@ Authors: Sina Hazratpour
 -/
 import Mathlib.CategoryTheory.Functor.Basic
 import Mathlib.CategoryTheory.Iso
+import Mathlib.CategoryTheory.NatIso
 import EGrind.Mathlib
 
 /-! Larger examples: each proof chains several rule instances through congruence,
@@ -42,6 +43,14 @@ theorem chain (F : C ⥤ D) (G : D ⥤ E) (H : E ⥤ B) {W X Y Z : C}
     H.map (G.map (F.map (f ≫ g ≫ h))) = H.map (G.map (F.map f)) ≫ H.map (G.map (F.map k)) := by
   egrind [Functor.map_comp]
 
+/-- Mathlib's `Functor.copyObj`: conjugate `F` by isomorphisms `e X : F.obj X ≅ obj X`.
+`map_comp` needs the inner `(e Y).hom ≫ (e Y).inv` to cancel, after re-associating and
+`map_comp`. Mathlib's own version (proved by `grind`) depends on `Classical.choice`; here
+the proof fields come from `cat_disch` running `egrind`, and it depends on no axioms. -/
+def copyObj (F : C ⥤ D) (obj : C → D) (e : ∀ X, F.obj X ≅ obj X) : C ⥤ D where
+  obj := obj
+  map f := (e _).inv ≫ F.map f ≫ (e _).hom
+
 end Showcase
 
 /-- info: 'Showcase.comp₃' does not depend on any axioms -/
@@ -51,6 +60,14 @@ end Showcase
 /-- info: 'Showcase.mapIso' does not depend on any axioms -/
 #guard_msgs in
 #print axioms Showcase.mapIso
+
+/-- info: 'Showcase.copyObj' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Showcase.copyObj
+
+/-- info: 'CategoryTheory.Functor.copyObj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Functor.copyObj
 
 /-- info: 'Showcase.chain' does not depend on any axioms -/
 #guard_msgs in

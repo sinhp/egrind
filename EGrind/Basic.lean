@@ -101,6 +101,8 @@ structure EGraph where
   fresh   : Array Nat := #[]
   /-- Cache: is binder `k` of head `h`'s type dependent? -/
   depCache : Std.HashMap (Head × Nat) Bool := {}
+  /-- Cache for `normalize`. -/
+  nf : Std.HashMap Expr Expr := {}
   deriving Inhabited
 
 abbrev GM := StateT EGraph MetaM
@@ -216,6 +218,70 @@ partial def processPending : GM Unit := do
     insertSig u
   processPending
 
+/-- `projFn params s rest` where `s` is a constructor application: the selected field,
+applied to `rest` and beta-reduced. -/
+def projCtor? (info : ProjectionFunctionInfo) (s : Expr) (rest : Array Expr) :
+    MetaM (Option Expr) := do
+  let .const c _ := s.getAppFn | return none
+  let some (.ctorInfo cv) := (← getEnv).find? c | return none
+  let fields := s.getAppArgs
+  let some fld := fields[cv.numParams + info.i]? | return none
+  return some (mkAppN fld rest).headBeta
+
+/-- `s` as a constructor application, if it is one or reduces to one by projecting out of a
+constructor or unfolding a (non-instance) definition, such as `F ⋙ G` or `𝟭 C`. -/
+partial def ctorView? (s : Expr) : MetaM (Option Expr) := do
+  let env ← getEnv
+  let .const c _ := s.getAppFn | return none
+  match env.find? c with
+  | some (.ctorInfo _) => return some s
+  | some (.defnInfo _) =>
+    if let some info := env.getProjectionFnInfo? c then
+      let args := s.getAppArgs
+      let some t := args[info.numParams]? | return none
+      let some t ← ctorView? t | return none
+      let some s' ← projCtor? info t (args.extract (info.numParams + 1) args.size) | return none
+      return ← ctorView? s'
+    if isInstanceCore env c then return none
+    let some s' ← unfoldDefinition? s | return none
+    let s' := s'.headBeta
+    if (s'.getAppFn.constName?.bind env.find?) matches some (.ctorInfo _) then
+      return some s'
+    return none
+  | _ => return none
+
+/-- If `e` is a beta-redex or a projection of a constructor (such as `{ app := f, .. }.app X`
+or `(F ⋙ G).map f`, after unfolding `F ⋙ G`), its reduct; these are joined to `e` by `rfl`. -/
+def reduceStep? (e : Expr) : MetaM (Option Expr) := do
+  match e.getAppFn with
+  | .lam .. => return some e.headBeta
+  | .const n _ =>
+    let some info := (← getEnv).getProjectionFnInfo? n | return none
+    let args := e.getAppArgs
+    let some s := args[info.numParams]? | return none
+    let some t ← ctorView? s | return none
+    projCtor? info t (args.extract (info.numParams + 1) args.size)
+  | _ => return none
+
+/-- `e` with every subterm, implicit arguments included, reduced by `reduceStep?` (cached).
+Normalizing implicit arguments matters: `F.map ((𝟭 C).map f)` and `F.map f` differ in the
+implicit object `(𝟭 C).obj X` versus `X`, so congruence alone cannot join them. -/
+partial def normalize (e : Expr) : GM Expr := do
+  if let some n := (← get).nf[e]? then return n
+  let n ← match e with
+    | .app .. =>
+      let args := e.getAppArgs
+      let args' ← args.mapM normalize
+      let e1 := if (args.zip args').all (fun (a, b) => a.equal b) then e
+        else mkAppN e.getAppFn args'
+      match ← reduceStep? e1 with
+      | some e2 => normalize e2
+      | none => pure e1
+    | .mdata _ b => normalize b
+    | _ => pure e
+  modify fun g => { g with nf := (g.nf.insert e n).insert n n }
+  return n
+
 /-- Add a term (and its subterms) to the E-graph; returns its node. -/
 partial def addTerm (e : Expr) : GM Nat := do
   let e := e.consumeMData
@@ -231,6 +297,13 @@ partial def addTerm (e : Expr) : GM Nat := do
       { g with uses := if dep then uses else uses.modify g.rep[aId]! (·.push id) }
     insertSig id
     processPending
+    -- Definitional unfolding: join the term to its normal form by `rfl` (no axioms).
+    let n ← normalize e
+    unless n == e do
+      let r ← addTerm n
+      let pf ← mkExpectedTypeHint (← mkEqRefl e) (← mkEq e n)
+      modify fun g => { g with pending := g.pending.push (id, r, .eq pf id r) }
+      processPending
     return id
   | _ => newNode e none
 
@@ -496,6 +569,8 @@ structure Rule where
   head : Head
   ls : List Level
   args : Array Pat
+  /-- Use the equation right to left. -/
+  rev : Bool := false
   deriving Inhabited
 
 /-- Build the instance of `r` given by `s`: a proof of `l = r'` with `l`, `r'` closed. -/
@@ -515,6 +590,7 @@ def instantiateRule (g : EGraph) (r : Rule) (s : Subst) :
         try mv.assign (← synthInstance (← instantiateMVars (← mv.getType)))
         catch _ => return none
     let pf ← instantiateMVars (mkAppN r.proof r.mvars)
+    let pf ← if r.rev then mkEqSymm pf else pure pf
     let l ← instantiateMVars r.lhs
     let rhs ← instantiateMVars r.rhs
     if pf.hasMVar || l.hasMVar || rhs.hasMVar then return none
@@ -526,17 +602,66 @@ def instantiateRule (g : EGraph) (r : Rule) (s : Subst) :
 
 /-- Open a rule. Returns `.inl (pf, a, b)` for a closed equation, `.inr rule` otherwise,
 or `none` if the left-hand side has no rigid head to match on. -/
-def openRule (pf : Expr) : MetaM (Option ((Expr × Expr × Expr) ⊕ Rule)) := do
+def openRule (pf : Expr) (rev : Bool := false) :
+    MetaM (Option ((Expr × Expr × Expr) ⊕ Rule)) := do
   let (mvars, binfos, body) ← forallMetaTelescopeReducing (← inferType pf)
   let some (_, lhs, rhs) ← matchEq? (← instantiateMVars body) | return none
+  let (lhs, rhs) := if rev then (rhs, lhs) else (lhs, rhs)
   if mvars.isEmpty && !lhs.hasMVar && !rhs.hasMVar && !pf.hasMVar then
-    return some (.inl (pf, lhs, rhs))
+    return some (.inl (← if rev then mkEqSymm pf else pure pf, lhs, rhs))
   let mut vars : Std.HashMap MVarId Nat := {}
   for i in [:mvars.size] do
     vars := vars.insert mvars[i]!.mvarId! i
   match compilePat vars lhs with
-  | .app h ls args => return some (.inr { proof := pf, mvars, binfos, lhs, rhs, head := h, ls, args })
+  | .app h ls args =>
+    return some (.inr { proof := pf, mvars, binfos, lhs, rhs, head := h, ls, args, rev })
   | _ => return none
+
+/-! ## Reusing `@[grind]` equations
+
+Libraries such as Mathlib tag their rewrite lemmas `@[grind =]`, `@[grind =_]` and
+`@[grind _=_]`. `egrind` reuses the ones whose symbols all occur in the goal, in the same
+direction `grind` would, provided the lemma's own axioms are allowed: none for `egrind`, no
+`Classical.choice` for `cgrind`. So reusing them never weakens the guarantee. -/
+
+register_option egrind.grindLemmas : Bool := {
+  defValue := true
+  descr := "let `egrind` use `@[grind =]`/`@[grind _=_]` lemmas whose axioms are allowed"
+}
+
+initialize axiomCache : IO.Ref (Std.HashMap Name (Array Name)) ← IO.mkRef {}
+
+/-- The axioms a declaration depends on (cached). -/
+def axiomsOf (n : Name) : CoreM (Array Name) := do
+  if let some a := (← axiomCache.get)[n]? then return a
+  let a ← collectAxioms n
+  axiomCache.modify (·.insert n a)
+  return a
+
+/-- Rules from `@[grind]` equations whose symbols are all among `heads` and whose axioms
+satisfy `allow`. -/
+def grindRules (heads : Std.HashSet Name) (allow : Array Name → Bool) : MetaM (Array Rule) := do
+  let thms := (Lean.Meta.Grind.grindExt.getState (← getEnv)).ematch
+  let mut out := #[]
+  let mut done : Std.HashSet (Name × Bool) := {}
+  for n in heads do
+    let some (cands, _) := thms.retrieve? n | continue
+    for thm in cands do
+      let .decl d := thm.origin | continue
+      if thms.isErased thm.origin then continue
+      unless thm.symbols.all (fun | .const m => heads.contains m | _ => false) do continue
+      let dirs : List Bool := match thm.kind with
+        | .eqLhs _ => [false]
+        | .eqRhs _ => [true]
+        | .eqBoth _ => [false, true]
+        | _ => []
+      for rev in dirs do
+        if done.contains (d, rev) then continue
+        done := done.insert (d, rev)
+        unless allow (← axiomsOf d) do continue
+        if let some (.inr r) ← openRule (← mkConstWithFreshMVarLevels d) rev then
+          out := out.push r
+  return out
 
 /-- Code trees and trigger paths, one per root key `(head, arity)`. -/
 structure Matcher where
@@ -570,6 +695,7 @@ def incrementalThreshold : Nat := 64
 
 /-- Saturate with `rules` until `lhs` and `rhs` meet; returns a proof of `lhs = rhs`. -/
 def prove (lhs rhs : Expr) (eqs : Array (Expr × Expr × Expr)) (rules : Array Rule)
+    (extraRules : Std.HashSet Name → MetaM (Array Rule) := fun _ => pure #[])
     (maxRounds : Nat := 8) (maxInstances : Nat := 2000) : GM (Option Expr) := do
   let lId ← addTerm lhs
   let rId ← addTerm rhs
@@ -581,6 +707,12 @@ def prove (lhs rhs : Expr) (eqs : Array (Expr × Expr × Expr)) (rules : Array R
       return some ((← explain g lId rId).getD (← mkEqRefl lhs))
     return none
   if let some pf ← done then return some pf
+  -- Rules that depend on which symbols occur (e.g. `@[grind]` equations).
+  let heads : Std.HashSet Name := (← get).index.fold (init := {}) fun s k _ =>
+    match k with
+    | (.const n, _) => s.insert n
+    | _ => s
+  let rules := rules ++ (← extraRules heads)
   let matcher := Matcher.build rules
   let mut seen : Std.HashSet (Nat × Array Nat) := {}
   let mut added := 0
@@ -591,7 +723,7 @@ def prove (lhs rhs : Expr) (eqs : Array (Expr × Expr × Expr)) (rules : Array R
     -- nodes and the roots the inverted path index reaches from merged classes.
     -- (`dirty` is used only on the incremental path.)
     let dirty : Std.HashSet Nat := g.dirty.foldl (fun s c => s.insert g.rep[c]!) {}
-    let mut todo : Array (Nat × Subst) := #[]
+    let mut todo : Array (Nat × Subst × Nat) := #[]
     for (key, tree) in matcher.trees do
       let all := g.index[key]?.getD #[]
       -- The inverted path index pays off only when there are many candidate roots;
@@ -614,15 +746,24 @@ def prove (lhs rhs : Expr) (eqs : Array (Expr × Expr × Expr)) (rules : Array R
             | none => g.exprs.size)
           unless seen.contains key do
             seen := seen.insert key
-            todo := todo.push (ri, s)
+            todo := todo.push (ri, s, u)
     if todo.isEmpty then break
-    for (ri, s) in todo do
+    for (ri, s, u) in todo do
       if added ≥ maxInstances then break
       if let some (pf, l, r) ← instantiateRule (← get) rules[ri]! s then
         added := added + 1
         let lI ← addTerm l
         let rI ← addTerm r
         merge lI rI pf
+        -- The instance's left side normally joins the matched term `u` by congruence. When
+        -- a dependent argument differs (e.g. an implicit object `(F ⋙ 𝟭 D).obj X` versus
+        -- `F.obj X`), congruence cannot apply; join them by `rfl` if definitionally equal.
+        let g ← get
+        if g.rep[lI]! != g.rep[u]! then
+          let eu := g.exprs[u]!
+          if ← withNewMCtxDepth (isDefEq l eu) then
+            let rfl ← mkExpectedTypeHint (← mkEqRefl l) (← mkEq l eu)
+            merge lI u rfl
         if let some pf ← done then return some pf
   done
 
@@ -633,48 +774,86 @@ def isEqualityRule (pf : Expr) : MetaM Bool := do
 
 end EGrind
 
-syntax (name := egrind) "egrind" (" [" term,* "]")? : tactic
+/-- A rule argument: a term, optionally `← t` to use the equation right to left. -/
+syntax egrindArg := ("← ")? term
+
+/-- Run `egrind` on the main goal with the given rule arguments `(term, right-to-left?)`.
+`@[grind]` equations are reused if they add no axiom the goal does not already depend on;
+with `choiceFree` (for `cgrind`), if they add no `Classical.choice`. -/
+def EGrind.evalEGrind (args : Array (Term × Bool)) (choiceFree : Bool) : TacticM Unit := do
+  let goal ← getMainGoal
+  let (_, goal) ← goal.intros
+  goal.withContext do
+    let target ← instantiateMVars (← goal.getType)
+    let some (_, lhs, rhs) ← matchEq? target
+      | throwError "egrind: expected an equality goal `lhs = rhs`, got{indentExpr target}"
+    let lhs ← Core.betaReduce lhs
+    let rhs ← Core.betaReduce rhs
+    -- Gather rule proofs: local hypotheses, `@[egrind]` lemmas, explicit arguments.
+    let mut pfs : Array (Expr × Bool) := #[]
+    for ldecl in ← getLCtx do
+      if ldecl.isImplementationDetail then continue
+      if ← isEqualityRule ldecl.toExpr then
+        pfs := pfs.push (ldecl.toExpr, false)
+    for (n, rev) in egrindExt.getState (← getEnv) do
+      let pf ← mkConstWithFreshMVarLevels n
+      if ← isEqualityRule pf then
+        pfs := pfs.push (pf, rev)
+    for (arg, rev) in args do
+      -- A bare global lemma name is used as a constant, so its implicit and
+      -- instance arguments stay open for E-matching instead of getting stuck.
+      let pf ← match arg with
+        | `($id:ident) =>
+          try mkConstWithFreshMVarLevels (← realizeGlobalConstNoOverloadWithInfo id)
+          catch _ => elabTerm arg none
+        | _ => elabTerm arg none
+      if ← isEqualityRule pf then
+        pfs := pfs.push (pf, rev)
+      else
+        throwError "egrind: rule is not an equality{indentExpr (← inferType pf)}"
+    let mut eqs : Array (Expr × Expr × Expr) := #[]
+    let mut rules : Array Rule := #[]
+    for (pf, rev) in pfs do
+      match ← openRule pf rev with
+      | some (.inl (pf, a, b)) => eqs := eqs.push (pf, ← Core.betaReduce a, ← Core.betaReduce b)
+      | some (.inr r) => rules := rules.push r
+      | none => pure ()
+    -- A `@[grind]` equation may be used if it adds no axiom the goal does not already
+    -- depend on (for `cgrind`: no `Classical.choice` the goal does not already depend on).
+    let mut goalAxs : Std.HashSet Name := {}
+    let mut consts : Std.HashSet Name := {}
+    for e in #[target] ++ (← getLCtx).getFVars do
+      consts := (← instantiateMVars (← if e.isFVar then inferType e else pure e)).getUsedConstants
+        |>.foldl (·.insert ·) consts
+    for c in consts do
+      for a in ← axiomsOf c do goalAxs := goalAxs.insert a
+    let allow : Array Name → Bool :=
+      if choiceFree then (·.all fun a => a != ``Classical.choice || goalAxs.contains a)
+      else (·.all goalAxs.contains)
+    let extra := if egrind.grindLemmas.get (← getOptions) then (grindRules · allow)
+      else fun _ => pure #[]
+    let (pf?, _) ← (prove lhs rhs eqs rules extra).run {}
+    match pf? with
+    | some pf => goal.assign (← mkExpectedTypeHint pf target)
+    | none => throwError "egrind: failed to connect{indentExpr lhs}\nand{indentExpr rhs}"
+
+def EGrind.parseArgs (args : Array (TSyntax ``egrindArg)) : Array (Term × Bool) :=
+  args.map fun a => match a with
+    | `(egrindArg| ← $t) => (t, true)
+    | `(egrindArg| $t:term) => (t, false)
+    | _ => (⟨a⟩, false)
+
+/-- `egrind [r₁, ← r₂, …]` proves `lhs = rhs` by congruence closure and E-matching over
+local equations, the given rules, `@[egrind]` lemmas and axiom-free `@[grind]` equations.
+The proof uses no axioms beyond those of the local hypotheses and given rules. -/
+syntax (name := egrind) "egrind" (" [" egrindArg,* "]")? : tactic
+
+/-- `egrind` that may reuse `@[grind]` equations depending on any axiom but
+`Classical.choice`. Used by `cgrind`; prefer `cgrind`. -/
+syntax (name := egrindCF) "egrind_cf" (" [" egrindArg,* "]")? : tactic
 
 elab_rules : tactic
-  | `(tactic| egrind $[[$args,*]]?) => do
-    let goal ← getMainGoal
-    let (_, goal) ← goal.intros
-    goal.withContext do
-      let target ← instantiateMVars (← goal.getType)
-      let some (_, lhs, rhs) ← matchEq? target
-        | throwError "egrind: expected an equality goal `lhs = rhs`, got{indentExpr target}"
-      let lhs ← Core.betaReduce lhs
-      let rhs ← Core.betaReduce rhs
-      -- Gather rule proofs: local hypotheses, `@[egrind]` lemmas, explicit arguments.
-      let mut pfs : Array Expr := #[]
-      for ldecl in ← getLCtx do
-        if ldecl.isImplementationDetail then continue
-        if ← EGrind.isEqualityRule ldecl.toExpr then
-          pfs := pfs.push ldecl.toExpr
-      for n in EGrind.egrindExt.getState (← getEnv) do
-        let pf ← mkConstWithFreshMVarLevels n
-        if ← EGrind.isEqualityRule pf then
-          pfs := pfs.push pf
-      for arg in (args.map (·.getElems)).getD #[] do
-        -- A bare global lemma name is used as a constant, so its implicit and
-        -- instance arguments stay open for E-matching instead of getting stuck.
-        let pf ← match arg with
-          | `($id:ident) =>
-            try mkConstWithFreshMVarLevels (← realizeGlobalConstNoOverloadWithInfo id)
-            catch _ => elabTerm arg none
-          | _ => elabTerm arg none
-        if ← EGrind.isEqualityRule pf then
-          pfs := pfs.push pf
-        else
-          throwError "egrind: rule is not an equality{indentExpr (← inferType pf)}"
-      let mut eqs : Array (Expr × Expr × Expr) := #[]
-      let mut rules : Array EGrind.Rule := #[]
-      for pf in pfs do
-        match ← EGrind.openRule pf with
-        | some (.inl (pf, a, b)) => eqs := eqs.push (pf, ← Core.betaReduce a, ← Core.betaReduce b)
-        | some (.inr r) => rules := rules.push r
-        | none => pure ()
-      let (pf?, _) ← (EGrind.prove lhs rhs eqs rules).run {}
-      match pf? with
-      | some pf => goal.assign (← mkExpectedTypeHint pf target)
-      | none => throwError "egrind: failed to connect{indentExpr lhs}\nand{indentExpr rhs}"
+  | `(tactic| egrind $[[$args,*]]?) =>
+    EGrind.evalEGrind (EGrind.parseArgs ((args.map (·.getElems)).getD #[])) false
+  | `(tactic| egrind_cf $[[$args,*]]?) =>
+    EGrind.evalEGrind (EGrind.parseArgs ((args.map (·.getElems)).getD #[])) true

@@ -20,32 +20,40 @@ set_option mathlib.tactic.category.grind true
 
 namespace Fallback
 
-/--
-info: egrind could not prove this goal; cat_disch falls back to grind:
-  (i.hom ≫ j.hom) ≫ j.inv ≫ i.inv = 𝟙 X
----
-info: egrind could not prove this goal; cat_disch falls back to grind:
-  (j.inv ≫ i.inv) ≫ i.hom ≫ j.hom = 𝟙 Z
--/
 #guard_msgs in
-/-- Composing isomorphisms needs associativity, which is not an `@[egrind]` rule here, so
-both proof fields fall back to `grind`. -/
+/-- `inv f` is chosen with `Classical.choose`, so `Classical.choice` is unavoidable here. Still,
+`egrind` proves both fields, reusing Mathlib's `@[grind]` lemma `IsIso.hom_inv_id`: its only
+axiom, `Classical.choice`, is one the goal already depends on through `inv`. Nothing else is
+added (`grind` would add `propext` and `Quot.sound`), and nothing falls back. -/
+noncomputable def ofIsIso {X Y : C} (f : X ⟶ Y) [IsIso f] : X ≅ Y where
+  hom := f
+  inv := inv f
+
+#guard_msgs in
+/-- Composing isomorphisms needs associativity, an `@[egrind]` rule: nothing is logged. -/
 def trans {X Y Z : C} (i : X ≅ Y) (j : Y ≅ Z) : X ≅ Z where
   hom := i.hom ≫ j.hom
   inv := j.inv ≫ i.inv
 
+/--
+info: egrind could not prove this goal; cat_disch falls back to grind:
+  f ≫ inv f = 𝟙 X ∧ inv f ≫ f = 𝟙 Y
+-/
 #guard_msgs in
-/-- `egrind` proves these fields, so nothing is logged. -/
-def refl (X : C) : X ≅ X where
-  hom := 𝟙 X
-  inv := 𝟙 X
+/-- `egrind` proves only equations, so a conjunction falls back to `grind` and is logged. -/
+theorem both {X Y : C} (f : X ⟶ Y) [IsIso f] : f ≫ inv f = 𝟙 X ∧ inv f ≫ f = 𝟙 Y := by
+  cat_disch
 
 end Fallback
 
-/-- info: 'Fallback.trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Fallback.ofIsIso' depends on axioms: [Classical.choice] -/
+#guard_msgs in
+#print axioms Fallback.ofIsIso
+
+/-- info: 'Fallback.trans' does not depend on any axioms -/
 #guard_msgs in
 #print axioms Fallback.trans
 
-/-- info: 'Fallback.refl' does not depend on any axioms -/
+/-- info: 'Fallback.both' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Fallback.refl
+#print axioms Fallback.both

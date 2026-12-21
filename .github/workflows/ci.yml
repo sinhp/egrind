@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: leanprover/lean-action@v1
       - name: Axiom check (mini category theory)
-        run: lake env lean Tests/AxiomCheck.lean
+        run: lake env lean Tests/AxiomCheck.lean && lake env lean Tests/CGrindCheck.lean
 
   mathlib:
     runs-on: ubuntu-latest

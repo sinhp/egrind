@@ -60,17 +60,20 @@ def comp (F : C ⥤ D) (G : D ⥤ E) : C ⥤ E where
 #print axioms comp
 ```
 
-- `egrind [h₁, …]` proves `lhs = rhs` from local equations, the listed rules (which may be quantified) and every lemma tagged `@[egrind]`.
-- [`EGrind.Mathlib`](EGrind/Mathlib.lean) tags `id_comp`, `comp_id`, `map_id`, `map_comp` (both directions) and `Iso.hom_inv_id`/`inv_hom_id`.
+- `egrind [h₁, ← h₂, …]` proves `lhs = rhs` from local equations, the listed rules (which may be quantified; `←` uses one right to left) and every lemma tagged `@[egrind]` (or `@[egrind ←]`).
+- It also reuses equations tagged `@[grind =]` (and `_=_`, `=_`), but only those that add no axiom the goal does not already depend on. So Mathlib's `IsIso.hom_inv_id`, whose only axiom is the `Classical.choice` behind `inv f`, can prove goals that mention `inv f`, but never goals that don't. Turn this off with `egrind.grindLemmas false`.
+- It unfolds definitions by `rfl`: projections of structures (`{ app := f, .. }.app X`) and of definitions such as `F ⋙ G` and `𝟭 C`, so `(F ⋙ G).map f` meets `G.map (F.map f)`.
+- [`EGrind.Mathlib`](EGrind/Mathlib.lean) tags `id_comp`, `comp_id`, `assoc` and `map_comp` (both directions), `map_id`, `Iso.hom_inv_id`/`inv_hom_id` and `NatTrans.naturality`.
+- **`cgrind`** is a choice-free `grind`: `intros`, `dsimp only`, `ext`, then `egrind`, which may also reuse `@[grind]` equations without `Classical.choice`. `ext` uses `funext`, so `cgrind` may add `Quot.sound` (and `propext`, through such lemmas), but never `Classical.choice`. With `set_option egrind.funext true`, `cat_disch` tries `cgrind` after `egrind`. That is enough for the functor category: rebuilt from data only in [`CGrind.lean`](MathlibTest/MathlibCheck/CGrind.lean), it depends on `Quot.sound` alone, where Mathlib's `Functor.category` depends on all three axioms.
 - **Fallback.** If `egrind` cannot prove a goal, `cat_disch` falls back to Mathlib's own discharger (`grind` or Aesop), so every goal Mathlib proves is still proved. Set `egrind.category.logFallback true` to log each goal that falls back. That log lists exactly the proof obligations that still use classical reasoning:
 
   ```text
   egrind could not prove this goal; cat_disch falls back to grind:
-    (i.hom ≫ j.hom) ≫ j.inv ≫ i.inv = 𝟙 X
+    f ≫ inv f = 𝟙 X ∧ inv f ≫ f = 𝟙 Y
   ```
 
   See [`Fallback.lean`](MathlibTest/MathlibCheck/Fallback.lean).
-- [`Tests/AxiomCheck.lean`](Tests/AxiomCheck.lean) uses the same setup without Mathlib. More examples are in [`Showcase.lean`](MathlibTest/MathlibCheck/Showcase.lean).
+- [`Tests/AxiomCheck.lean`](Tests/AxiomCheck.lean) uses the same setup without Mathlib. More examples are in [`Showcase.lean`](MathlibTest/MathlibCheck/Showcase.lean). One is Mathlib's `Functor.copyObj`, which conjugates a functor by isomorphisms. Its `map_comp` needs reassociation and cancellation, and Mathlib's version depends on `Classical.choice`. With `egrind` it depends on no axioms.
 
 ## How it works
 
@@ -81,22 +84,24 @@ The design follows the standard SMT literature:
 - **E-matching** (de Moura–Bjørner 2007). Each rule pattern is compiled to instructions for a small matching machine. All rules with the same root symbol share one **code tree**, so common prefixes are matched once. After the first round, an **inverted path index** maps each class merge to the root terms whose matches it can affect, and only those are matched again. With fewer than 64 candidates, it re-matches them all, because that is cheaper. Each rule instance is added only once. Its left side joins the matched term through congruence, so matching needs no proofs of its own.
 - **Early stop**: saturation ends as soon as `lhs` and `rhs` meet.
 
-No proof by contradiction, no case splits, no `propext`, `funext` or `Quot.sound`.
+- **Definitional unfolding.** Every term, implicit arguments included, is normalized by reducing projections of constructors and of definitions, and joined to its normal form by `rfl`. Normalizing implicit arguments matters, because congruence cannot join `F.map ((𝟭 C).map f)` and `F.map f` while their implicit objects differ. A matched rule instance whose left side differs from the matched term only in such arguments is joined to it by `rfl` too.
 
-**Speed.** On larger equational problems `egrind` is faster than `grind`. For example, on 4000 chained equations it takes 59 ms where `grind` takes 1.7 s. On small saturation problems `grind`, which runs as native code, wins. See [`Bench/`](Bench/) for the problems, the numbers and the script that reproduces them.
+No proof by contradiction, no case splits, no `propext`, `funext` or `Quot.sound`: `egrind` adds no axiom its goal does not already depend on.
+
+**Speed.** On larger equational problems `egrind` is faster than `grind`. For example, on 4000 chained equations it takes 93 ms where `grind` takes 1.7 s. On small saturation problems `grind`, which runs as native code, wins. See [`Bench/`](Bench/) for the problems, the numbers and the script that reproduces them.
 
 ## Limitations
 
 - It proves equality goals only. It has no arithmetic and no `HEq` or `eqToHom` reasoning.
-- Rules are used left to right only, and conditional rules are not supported.
-- It keeps new proofs free of axioms. It does not remove axioms that existing Mathlib definitions already depend on.
+- Conditional rules are not supported.
+- It adds no axioms of its own. It does not remove axioms that existing Mathlib definitions already depend on: anything stated with Mathlib's `F ⋙ G` or `Functor.category` depends on `Classical.choice` through them.
 - A goal that falls back to Mathlib's discharger gets that discharger's axioms. Use `egrind.category.logFallback` or `#print axioms` to find such goals.
 - Lean reuses an earlier auxiliary proof of the same statement in the same file, so axioms can leak between definitions. That is why each approach in `MathlibTest/` has its own module.
 
 ## Building
 
 ```sh
-lake build && lake env lean Tests/AxiomCheck.lean   # library + mini test
+lake build && lake env lean Tests/AxiomCheck.lean && lake env lean Tests/CGrindCheck.lean
 cd MathlibTest && lake exe cache get && lake build  # Mathlib comparison
 ```
 
@@ -104,5 +109,5 @@ cd MathlibTest && lake exe cache get && lake build  # Mathlib comparison
 
 ## Roadmap
 
-- `←` and conditional rules
+- Conditional rules
 - `HEq` support
