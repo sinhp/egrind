@@ -50,11 +50,16 @@ You should not have to leave Mathlib to find out whether composing two functors 
 
 ## How it works
 
-- **E-graph with a proof forest** (Nieuwenhuis–Oliveras). It explains why two terms are equal using only `Eq.refl`, `Eq.symm` and `Eq.trans`.
-- **Congruence closure** using `congrArg`, `congrFun` and `congr`.
-- **Bounded E-matching** of the rules: at most 5 rounds, stopping once `lhs` and `rhs` meet.
+The design follows the standard SMT literature:
+
+- **Congruence closure** (Downey–Sethi–Tarjan; Nieuwenhuis–Oliveras 2007). Terms are hash-consed, and classes are merged by union by size. A signature table and use-lists keep closure incremental.
+- **Proof forest with lazy explanations** (Nieuwenhuis–Oliveras). Each merge records its reason, either an equation or a congruence. A proof term is built only for the path that closes the goal, using only `Eq.refl`, `Eq.symm`, `Eq.trans`, `congrArg`, `congrFun` and `congr`.
+- **E-matching** (de Moura–Bjørner 2007). Each rule pattern is compiled to instructions for a small matching machine. All rules with the same root symbol share one **code tree**, so common prefixes are matched once. After the first round, an **inverted path index** maps each class merge to the root terms whose matches it can affect, and only those are matched again. With fewer than 64 candidates, it re-matches them all, because that is cheaper. Each rule instance is added only once. Its left side joins the matched term through congruence, so matching needs no proofs of its own.
+- **Early stop**: saturation ends as soon as `lhs` and `rhs` meet.
 
 No proof by contradiction, no case splits, no `propext`, `funext` or `Quot.sound`.
+
+**Speed.** On larger equational problems `egrind` is faster than `grind`. For example, on 4000 chained equations it takes 59 ms where `grind` takes 1.7 s. On small saturation problems `grind`, which runs as native code, wins. See [`Bench/`](Bench/) for the problems, the numbers and the script that reproduces them.
 
 ## Limitations
 
