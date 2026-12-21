@@ -126,7 +126,43 @@ The design follows the standard SMT literature:
 
 No proof by contradiction, no case splits, no `propext`, `funext` or `Quot.sound`: `egrind` adds no axiom its goal does not already depend on.
 
-**Speed.** On larger equational problems `egrind` is faster than `grind`. For example, on 4000 chained equations it takes 93 ms where `grind` takes 1.7 s. On small saturation problems `grind`, which runs as native code, wins. See [`Bench/`](Bench/) for the problems, the numbers and the script that reproduces them.
+## Performance
+
+The table counts the work each tactic does to prove a goal, in **heartbeats**: Lean's count of small memory allocations, the same measure `maxHeartbeats` limits. Unlike time, heartbeats are the same on every machine and unaffected by other work running in parallel.
+
+How to read it:
+
+- The first three columns are **thousands of heartbeats; lower is better** (less work).
+- The ratio columns say **how many times more work `grind` does**. Above 1× means `egrind` (or `cgrind`) does less work than `grind`; higher is better.
+- *fails* means the tactic did not prove the goal.
+
+| Problem | `egrind` | `cgrind` | `grind` | `grind` / `egrind` | `grind` / `cgrind` |
+|---|---|---|---|---|---|
+| `F ⋙ F` (both proof fields) | 37 | 54 | 98 | 2.6× | 1.8× |
+| `Iso.refl X : X ≅ X` (both proof fields) | 22 | 32 | 30 | 1.4× | 0.9× |
+| `Chain1000` | 229 | 235 | 5,640 | 25× | 24× |
+| `Chain4000` | 909 | 915 | 70,577 | 78× | 77× |
+| `Commute400` | 308 | 313 | fails | | |
+| `Rules40` | 14 | 19 | 1,312 | 94× | 69× |
+| `Deep200` | 72 | 142 | 419 | 6× | 3× |
+| `Assoc6` | 23 | 28 | 68 | 3× | 2.4× |
+| `Category100` | 3,176 | 4,320 | 21,530 | 7× | 5× |
+
+The problems:
+
+- `F ⋙ F` and `Iso.refl X`: the proof fields of Mathlib's two definitions above ([`VsGrind/`](MathlibTest/MathlibCheck/VsGrind/)).
+- `Chain1000`, `Chain4000`: a chain of 1000 or 4000 equations under nested functions.
+- `Commute400`: moving `f` past `g` with a rule, among 400 decoy terms the rule also matches. `grind` gives up after 1000 rule instances.
+- `Rules40`: 40 rules, of which only one applies.
+- `Deep200`: one equation at the bottom of a term 200 levels deep.
+- `Assoc6`: re-associating a product of 6 elements.
+- `Category100`: 100 functor and isomorphism goals on Mathlib.
+
+On average, `egrind` does about **10× less work** than `grind` (geometric mean of the ratios) and `cgrind` about **7× less**. `cgrind` costs a little more than `egrind` because it also runs `intros`, `dsimp only` and `ext`. On the tiny `Iso.refl` goals that overhead makes it slightly more expensive than `grind`.
+
+**Wall-clock time.** Less work does not always mean less time. `egrind` runs in Lean's interpreter, while `grind` is compiled into Lean. On large problems `egrind` is also faster by the clock: on `Chain4000` it takes 93 ms where `grind` takes 1.7 s. On tiny goals, such as the proof fields above (a few milliseconds each), `grind` is faster by the clock.
+
+[`Bench/`](Bench/) has the problems, all the timings, and the scripts that reproduce them (`Bench/heartbeats.py`, `Bench/run.sh`).
 
 ## Limitations
 

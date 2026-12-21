@@ -11,7 +11,10 @@ python3 Bench/gen.py
 
 best() {  # best wall time in ms over $RUNS runs; "fail" if the file has errors
   local f=$1 b=999999
-  if lake env lean "$f" 2>&1 | grep -q "error"; then echo fail; return; fi
+  # Capture first: under `pipefail`, `lean | grep -q` can report SIGPIPE instead of a match.
+  local out
+  out=$(lake env lean "$f" 2>&1 || true)
+  if grep -q "error" <<<"$out"; then echo fail; return; fi
   for _ in $(seq "$RUNS"); do
     local s e
     s=$(python3 -c 'import time; print(time.time())')
