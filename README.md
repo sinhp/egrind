@@ -4,7 +4,7 @@ A Lean 4 tactic for equational goals that adds **no axioms**.
 
 *Author: Sina Hazratpour*
 
-In Mathlib, even `F ⋙ F` and `Iso.refl X` depend on `propext`, `Classical.choice` and `Quot.sound`. The mathematics doesn't need them. They come from `grind`, which proves the proof fields. With `egrind` proving those fields instead, the same definitions depend on no axioms.
+In Mathlib, even `F ⋙ F` (functor composition) and `Iso.refl X : X ≅ X` depend on `propext`, `Classical.choice` and `Quot.sound`. The mathematics doesn't need them. They come from `grind`, which proves the proof fields (e.g. functoriality properties) automatically. With `egrind` instead, the same definitions depend on no axioms. Its companion `cgrind` handles goals that need function extensionality: it may add `Quot.sound`, but never `Classical.choice`.
 
 Results on Mathlib `v4.37.1`, in [`MathlibTest/`](MathlibTest/), each checked with `#guard_msgs`:
 
@@ -12,10 +12,15 @@ Results on Mathlib `v4.37.1`, in [`MathlibTest/`](MathlibTest/), each checked wi
 |---|---|
 | Mathlib as is (`F ⋙ F`, `Iso.refl`) | `propext`, `Classical.choice`, `Quot.sound` |
 | `cat_disch`, `grind` backend | `propext`, `Classical.choice`, `Quot.sound` |
-| `cat_disch`, Aesop backend | `propext` |
+| `cat_disch`, `aesop` backend | `propext` |
 | `cat_disch`, `egrind` backend | **none** |
 
-Lean has one global `Classical.choice`. Excluded middle, unique choice and countable choice all go through it, so `#print axioms` is the only way to tell constructive work from classical work. When `cat_disch` ran Aesop, basic category theory stayed close to constructive. Now that it runs `grind`, all of it is classical, and that has a cost:
+| Functor category `C ⥤ D` | Axioms |
+|---|---|
+| Mathlib as is (`Functor.category`) | `propext`, `Classical.choice`, `Quot.sound` |
+| `cat_disch`, `egrind` + `cgrind` backend | `Quot.sound` |
+
+Lean has one global `Classical.choice`. Excluded middle, unique choice and countable choice all go through it, so `#print axioms` is the only way to tell constructive definitions/proofs from classical definitions/proofs. Before the adoption of `grind` in the category theory library, when `cat_disch` ran Aesop, basic category theory stayed close to constructive. Now that it runs `grind`, all of it is classical, and that has a cost:
 
 - **The axiom list says nothing.** Every definition built on functor composition reports `Classical.choice`.
 - **Linters can't help.** The choice is in Mathlib's own category library, which you have to import.
@@ -38,7 +43,7 @@ rev = "main"
 
 Then run `lake update egrind`. Your project must use the same Lean version as `egrind`, which is `v4.37.1` (see [`lean-toolchain`](lean-toolchain)).
 
-- `import EGrind` gives the `egrind` tactic. It does not need Mathlib.
+- `import EGrind` gives the `egrind` and `cgrind` tactics. It does not need Mathlib.
 - `import EGrind.Mathlib` also connects `egrind` to Mathlib's category theory. For that, your project must also depend on Mathlib, at a version built for the same Lean (tested with Mathlib `v4.37.1`).
 
 ## Usage
@@ -64,7 +69,6 @@ def comp (F : C ⥤ D) (G : D ⥤ E) : C ⥤ E where
 - It also reuses equations tagged `@[grind =]` (and `_=_`, `=_`), but only those that add no axiom the goal does not already depend on. So Mathlib's `IsIso.hom_inv_id`, whose only axiom is the `Classical.choice` behind `inv f`, can prove goals that mention `inv f`, but never goals that don't. Turn this off with `egrind.grindLemmas false`.
 - It unfolds definitions by `rfl`: projections of structures (`{ app := f, .. }.app X`) and of definitions such as `F ⋙ G` and `𝟭 C`, so `(F ⋙ G).map f` meets `G.map (F.map f)`.
 - [`EGrind.Mathlib`](EGrind/Mathlib.lean) tags `id_comp`, `comp_id`, `assoc` and `map_comp` (both directions), `map_id`, `Iso.hom_inv_id`/`inv_hom_id` and `NatTrans.naturality`.
-- **`cgrind`** is a choice-free `grind`: `intros`, `dsimp only`, `ext`, then `egrind`, which may also reuse `@[grind]` equations without `Classical.choice`. `ext` uses `funext`, so `cgrind` may add `Quot.sound` (and `propext`, through such lemmas), but never `Classical.choice`. With `set_option egrind.funext true`, `cat_disch` tries `cgrind` after `egrind`. That is enough for the functor category: rebuilt from data only in [`CGrind.lean`](MathlibTest/MathlibCheck/CGrind.lean), it depends on `Quot.sound` alone, where Mathlib's `Functor.category` depends on all three axioms.
 - **Fallback.** If `egrind` cannot prove a goal, `cat_disch` falls back to Mathlib's own discharger (`grind` or Aesop), so every goal Mathlib proves is still proved. Set `egrind.category.logFallback true` to log each goal that falls back. That log lists exactly the proof obligations that still use classical reasoning:
 
   ```text
@@ -74,6 +78,40 @@ def comp (F : C ⥤ D) (G : D ⥤ E) : C ⥤ E where
 
   See [`Fallback.lean`](MathlibTest/MathlibCheck/Fallback.lean).
 - [`Tests/AxiomCheck.lean`](Tests/AxiomCheck.lean) uses the same setup without Mathlib. More examples are in [`Showcase.lean`](MathlibTest/MathlibCheck/Showcase.lean). One is Mathlib's `Functor.copyObj`, which conjugates a functor by isomorphisms. Its `map_comp` needs reassociation and cancellation, and Mathlib's version depends on `Classical.choice`. With `egrind` it depends on no axioms.
+
+### `cgrind`: a choice-free `grind`
+
+Some goals need more than equational reasoning. Two natural transformations are equal when their components are, and comparing components is function extensionality (`funext`), which Lean proves from `Quot.sound`. `egrind` refuses that axiom; `cgrind` allows it:
+
+```lean
+theorem ex (f g h : Nat → Nat) (hgh : ∀ x, g x = h x) :
+    (fun x => f (g x)) = (fun x => f (h x)) := by
+  cgrind   -- egrind fails here
+
+/-- info: 'ex' depends on axioms: [Quot.sound] -/
+#guard_msgs in
+#print axioms ex
+```
+
+`cgrind [h₁, …]` runs `intros`, `dsimp only` and `ext`, then `egrind`, which may also reuse `@[grind]` equations whose only axioms are `propext` and `Quot.sound`. So `cgrind` may add those two axioms, but never `Classical.choice`. Like `egrind`, it never argues by contradiction and never splits cases.
+
+With `set_option egrind.funext true`, `cat_disch` tries `egrind` first, then `cgrind`, before it falls back to Mathlib's own discharger. That is enough to build the functor category from data only:
+
+```lean
+set_option egrind.category true
+set_option egrind.funext true
+
+instance category : Category.{max u₁ v₂} (Fun C D) where
+  Hom F G := NatTrans F G
+  id := id         -- naturality proved by egrind
+  comp := vcomp    -- naturality proved by egrind
+
+/-- info: 'FunctorCat.category' depends on axioms: [Quot.sound] -/
+#guard_msgs in
+#print axioms FunctorCat.category
+```
+
+Mathlib's `Functor.category` depends on all three axioms: `grind` proves its `id_comp`, `comp_id` and `assoc` fields, and the `naturality` fields of `NatTrans.id` and `NatTrans.vcomp`. See [`CGrind.lean`](MathlibTest/MathlibCheck/CGrind.lean). On Mathlib's own `Functor/Category.lean`, `cgrind` proves all 25 `cat_disch` obligations without falling back to `grind`.
 
 ## How it works
 
