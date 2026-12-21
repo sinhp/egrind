@@ -10,3 +10,5 @@ import MathlibCheck.EGrind
 import MathlibCheck.Showcase
 import MathlibCheck.Fallback
 import MathlibCheck.CGrind
+import MathlibCheck.VsGrind.Grind
+import MathlibCheck.VsGrind.CGrind

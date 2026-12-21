@@ -639,11 +639,12 @@ def axiomsOf (n : Name) : CoreM (Array Name) := do
   return a
 
 /-- Rules from `@[grind]` equations whose symbols are all among `heads` and whose axioms
-satisfy `allow`. -/
-def grindRules (heads : Std.HashSet Name) (allow : Array Name → Bool) : MetaM (Array Rule) := do
+satisfy `allow`, except those in `skip` (lemma, right to left?), already used. -/
+def grindRules (heads : Std.HashSet Name) (allow : Array Name → MetaM Bool)
+    (skip : Std.HashSet (Name × Bool) := {}) : MetaM (Array Rule) := do
   let thms := (Lean.Meta.Grind.grindExt.getState (← getEnv)).ematch
   let mut out := #[]
-  let mut done : Std.HashSet (Name × Bool) := {}
+  let mut done := skip
   for n in heads do
     let some (cands, _) := thms.retrieve? n | continue
     for thm in cands do
@@ -658,7 +659,7 @@ def grindRules (heads : Std.HashSet Name) (allow : Array Name → Bool) : MetaM 
       for rev in dirs do
         if done.contains (d, rev) then continue
         done := done.insert (d, rev)
-        unless allow (← axiomsOf d) do continue
+        unless ← allow (← axiomsOf d) do continue
         if let some (.inr r) ← openRule (← mkConstWithFreshMVarLevels d) rev then
           out := out.push r
   return out
@@ -696,7 +697,7 @@ def incrementalThreshold : Nat := 64
 /-- Saturate with `rules` until `lhs` and `rhs` meet; returns a proof of `lhs = rhs`. -/
 def prove (lhs rhs : Expr) (eqs : Array (Expr × Expr × Expr)) (rules : Array Rule)
     (extraRules : Std.HashSet Name → MetaM (Array Rule) := fun _ => pure #[])
-    (maxRounds : Nat := 8) (maxInstances : Nat := 2000) : GM (Option Expr) := do
+    (maxRounds : Nat := 20) (maxInstances : Nat := 2000) : GM (Option Expr) := do
   let lId ← addTerm lhs
   let rId ← addTerm rhs
   for (pf, a, b) in eqs do
@@ -820,17 +821,26 @@ def EGrind.evalEGrind (args : Array (Term × Bool)) (choiceFree : Bool) : Tactic
       | none => pure ()
     -- A `@[grind]` equation may be used if it adds no axiom the goal does not already
     -- depend on (for `cgrind`: no `Classical.choice` the goal does not already depend on).
-    let mut goalAxs : Std.HashSet Name := {}
-    let mut consts : Std.HashSet Name := {}
-    for e in #[target] ++ (← getLCtx).getFVars do
-      consts := (← instantiateMVars (← if e.isFVar then inferType e else pure e)).getUsedConstants
-        |>.foldl (·.insert ·) consts
-    for c in consts do
-      for a in ← axiomsOf c do goalAxs := goalAxs.insert a
-    let allow : Array Name → Bool :=
-      if choiceFree then (·.all fun a => a != ``Classical.choice || goalAxs.contains a)
-      else (·.all goalAxs.contains)
-    let extra := if egrind.grindLemmas.get (← getOptions) then (grindRules · allow)
+    -- The goal's axioms are computed only if some lemma needs the comparison.
+    let goalAxsRef ← IO.mkRef (none : Option (Std.HashSet Name))
+    let goalAxs : MetaM (Std.HashSet Name) := do
+      if let some s := ← goalAxsRef.get then return s
+      let mut consts : Std.HashSet Name := {}
+      for e in #[target] ++ (← getLCtx).getFVars do
+        let ty ← instantiateMVars (← if e.isFVar then inferType e else pure e)
+        consts := ty.getUsedConstants.foldl (·.insert ·) consts
+      let mut s : Std.HashSet Name := {}
+      for c in consts do
+        for a in ← axiomsOf c do s := s.insert a
+      goalAxsRef.set (some s)
+      return s
+    let allow : Array Name → MetaM Bool := fun axs => do
+      let bad := if choiceFree then axs.filter (· == ``Classical.choice) else axs
+      if bad.isEmpty then return true
+      let g ← goalAxs
+      return bad.all g.contains
+    let skip := (egrindExt.getState (← getEnv)).foldl (·.insert ·) {}
+    let extra := if egrind.grindLemmas.get (← getOptions) then (grindRules · allow skip)
       else fun _ => pure #[]
     let (pf?, _) ← (prove lhs rhs eqs rules extra).run {}
     match pf? with
