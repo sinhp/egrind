@@ -1,4 +1,9 @@
-import Egrind.Basic
+/-
+Copyright (c) 2026 Sina Hazratpour. All rights reserved.
+Released under MIT license as described in the file LICENSE.
+Authors: Sina Hazratpour
+-/
+import EGrind.Basic
 
 open Lean Elab Tactic
 

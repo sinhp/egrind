@@ -1,5 +1,8 @@
--- This module serves as the root of the `Egrind` library.
--- Import modules here that should be built as part of the library.
-import Egrind.Attr
-import Egrind.Basic
-import Egrind.CatDisch
+/-
+Copyright (c) 2026 Sina Hazratpour. All rights reserved.
+Released under MIT license as described in the file LICENSE.
+Authors: Sina Hazratpour
+-/
+import EGrind.Attr
+import EGrind.Basic
+import EGrind.CatDisch

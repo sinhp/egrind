@@ -1,14 +1,20 @@
+/-
+Copyright (c) 2026 Sina Hazratpour. All rights reserved.
+Released under MIT license as described in the file LICENSE.
+Authors: Sina Hazratpour
+-/
 import Mathlib.CategoryTheory.Functor.Basic
 import Mathlib.CategoryTheory.Iso
 
-/-! Mathlib's own `F ⋙ F` and `Iso.refl` (as in the original post).
-Kept in its own module: Lean reuses an earlier auxiliary proof (`_proof_n`) with the
-same statement, so mixing approaches in one file lets one's axioms leak into another. -/
+/-! Mathlib's own definitions, as in the original post.
+Each approach is in its own module: Lean reuses an earlier auxiliary proof
+(`_proof_n`) with the same statement, so sharing a file lets axioms leak between them. -/
 
 open CategoryTheory
 
-universe v u
-variable {C : Type u} [Category.{v} C]
+universe v₁ v₂ v₃ u₁ u₂ u₃
+variable {C : Type u₁} [Category.{v₁} C] {D : Type u₂} [Category.{v₂} D]
+  {E : Type u₃} [Category.{v₃} E]
 
 namespace ViaMathlib
 

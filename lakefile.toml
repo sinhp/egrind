@@ -1,6 +1,6 @@
 name = "egrind"
 version = "0.1.0"
-defaultTargets = ["Egrind"]
+defaultTargets = ["EGrind"]
 
 [[lean_lib]]
-name = "Egrind"
+name = "EGrind"
